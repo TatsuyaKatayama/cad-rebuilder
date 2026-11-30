@@ -10,6 +10,7 @@ let batchPreview=null;
 let inspectFaces=false, inspectedRef=null;
 let contactEditing=false;
 let partConfirmation=null;
+let preparingPart=null;
 let fillPreview={};
 let filterPart=new URLSearchParams(location.search).get('part')||'';
 let activeSetId=null, facePicking=false, gesture=null, press=null;
@@ -200,15 +201,28 @@ async function loadPartConfirmation(){
     const dropped=cs.filter(c=>c.decision==='rejected'&&c.faces.some(([pid,id])=>fillPreview[pid]?.includes(id))).length;
     if(dropped)$('part-status').textContent+=`\n充填に伴い接合条件を ${dropped} 件解除`;
     draw();fitVisible();
+    prepareNextPart(partConfirmation);
   }catch(e){$('part-status').textContent=e.message;}finally{loading=false;controls();}
+}
+function nextUnapproved(confirmation){
+  const ids=Object.keys(scene.part_bounds),index=ids.indexOf(confirmation.plan.part_id);
+  return [...ids.slice(index+1),...ids.slice(0,index)]
+    .find(id=>!confirmation.approved_parts.includes(id));
+}
+function prepareNextPart(confirmation){
+  const part=nextUnapproved(confirmation);
+  if(!part||preparingPart)return;
+  preparingPart=part;
+  // Warm the server cache without changing the displayed placement or approving it.
+  api('/api/part-confirmation?part='+encodeURIComponent(part))
+    .catch(()=>{}) // The foreground request reports preparation errors if selected.
+    .finally(()=>{preparingPart=null;});
 }
 $('approve-part').onclick=async()=>{
   if(!partConfirmation)return;
   try{loading=true;controls();
     const receipt=await api('/api/part-confirmation/approve',{part_id:filterPart,proposal_revision:partConfirmation.proposal_revision});
-    const ids=Object.keys(scene.part_bounds),index=ids.indexOf(filterPart);
-    const ordered=[...ids.slice(index+1),...ids.slice(0,index+1)];
-    const next=ordered.find(id=>!receipt.approved_parts.includes(id));
+    const next=nextUnapproved(receipt);
     if(next){filterPart=next;$('part-filter').value=next;await $('part-filter').onchange();}
     else{await loadPartConfirmation();$('part-status').textContent=`全${receipt.total_parts}部品の確認が完了しました。B3は開始していません。`;}
   }catch(e){$('part-status').textContent=e.message;}finally{loading=false;controls();}

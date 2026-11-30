@@ -5,7 +5,8 @@ from hashlib import sha256
 import json
 from uuid import uuid4
 
-from b2_propose_part import propose_part
+from b2_propose_part import _propose_part
+from b2_part_rules import DEFAULT_STORE
 from b2_sets import effective_sets
 
 
@@ -19,9 +20,32 @@ def fill_references(session):
             for pid, indices in data.items() for index in indices}
 
 
+def plan_revision(plan):
+    return sha256(json.dumps(plan, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
 def part_plan(session, part_id):
+    paths = [
+        session.review_path, session.simplification_path,
+        session.bundle / 'fill-preview.json', session.bundle / 'contact-closures.json',
+        *sorted(DEFAULT_STORE.glob('*/revision-*.json')),
+    ]
+    revision = tuple((path, sha256(path.read_bytes()).digest() if path.exists() else None)
+                     for path in paths)
+    if revision != session.part_plan_cache_revision:
+        session.part_plan_cache.clear()
+        session.part_plan_cache_revision = revision
+    if part_id not in session.part_plan_cache:
+        session.part_plan_cache[part_id] = build_part_plan(session, part_id)
+    return deepcopy(session.part_plan_cache[part_id])
+
+
+def build_part_plan(session, part_id):
+    if part_id not in session.parts:
+        raise ValueError('Unknown part')
     state=session.state()
-    proposal=propose_part(session.bundle,session.candidate_path,session.review_path,part_id)
+    proposal = _propose_part(session.digest, session.parts, session.nodes, session.candidate_path,
+                             session.review_path, state['draft'], part_id, bundle=session.bundle)
     saved_groups=effective_sets(state['simplification']) if state['simplification'] else []
     saved={tuple(ref):g['decision'] for g in saved_groups for ref in g['faces']}
     approximation={tuple(ref):g['approximation'] for g in saved_groups if g['decision']=='simplify' for ref in g['faces']}
@@ -76,7 +100,7 @@ def part_plan(session, part_id):
     plan=dict(part_id=part_id,part_name=proposal['part_name'],contacts=contacts,faces=faces,
         rules=[dict(rule_id=r['rule_id'],revision=r['revision'],record_sha256=r['record_sha256']) for r in proposal['part_rules']],
         manifest_sha256=proposal['manifest_sha256'])
-    revision=sha256(json.dumps(plan,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    revision=plan_revision(plan)
     return plan,revision,proposal
 
 
@@ -155,3 +179,18 @@ def approve_part(session,request):
         write_json(directory/'b3-input.json',make_handoff(draft,session.parts,record))
         result['confirmed_output']=str(directory.resolve())
     return result
+
+if __name__ == '__main__':
+    import argparse
+    from pathlib import Path
+    from review_contacts_web import ReviewSession
+
+    parser = argparse.ArgumentParser(description='Read a combined B2 proposal and its revision.')
+    for name in ('bundle', 'candidates', 'review'):
+        parser.add_argument(name, type=Path)
+    parser.add_argument('part')
+    parser.add_argument('--simplification-review', type=Path)
+    args = parser.parse_args()
+    session = ReviewSession(args.bundle, args.candidates, args.review, args.simplification_review)
+    plan, revision, _ = part_plan(session, args.part)
+    print(json.dumps(dict(plan=plan, proposal_revision=revision), ensure_ascii=False, indent=2))

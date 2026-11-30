@@ -126,6 +126,8 @@ class ReviewSession:
     def __init__(self, bundle, candidates, review, simplification_review=None):
         self.bundle, self.candidate_path, self.review_path = bundle, candidates, review
         self.digest, self.parts, self.nodes = load_scene(bundle)
+        self.part_plan_cache = {}
+        self.part_plan_cache_revision = None
         self.candidates, self.draft = open_review(self.digest, self.parts, candidates, review)
         self.source_digest = sha256(candidates.read_bytes()).hexdigest()
         self.token = secrets.token_urlsafe(32)

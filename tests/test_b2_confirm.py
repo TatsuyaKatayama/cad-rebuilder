@@ -1,8 +1,9 @@
 """Combined per-part approval is explicit, current and separate from B3."""
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 import test_b2_web as fixtures
-from b2_confirm import confirmation_state, approve_part, confirmation_path
+from b2_confirm import build_part_plan, confirmation_state, approve_part, confirmation_path
 
 
 class CombinedConfirmationTests(unittest.TestCase):
@@ -47,6 +48,18 @@ class CombinedConfirmationTests(unittest.TestCase):
         self.assertTrue((output/'review.simplification.json').exists())
         self.assertEqual(len(result['approved_parts']),3)
         self.assertFalse(self.f.review.exists())
+
+    def test_prepared_plan_is_reused_until_review_inputs_change(self):
+        session = self.f.session
+        with patch('b2_confirm.build_part_plan', wraps=build_part_plan) as build:
+            ready = confirmation_state(session, '1/1')
+            self.assertEqual(confirmation_state(session, '1/1'), ready)
+            self.assertEqual(build.call_count, 1)
+            self.assertFalse(confirmation_path(session).exists())
+            session.save(self.f.accepted())
+            self.assertNotEqual(confirmation_state(session, '1/1')['proposal_revision'],
+                                ready['proposal_revision'])
+            self.assertEqual(build.call_count, 2)
 
 
 if __name__=='__main__':unittest.main()

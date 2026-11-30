@@ -8,6 +8,9 @@ from pathlib import Path
 import sys
 from uuid import uuid4
 
+PROJECT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(PROJECT / "tools"))
+
 
 def digest(value):
     return sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
@@ -26,6 +29,12 @@ class Case:
         data = json.loads(self.metadata.read_text(encoding="utf-8"))
         self.source = Path(data["input"])
         self.records = {}
+        self.rollout_path = self.root / "b2-rollouts.json"
+
+    def rollouts(self):
+        if not self.rollout_path.is_file():
+            return {}
+        return json.loads(self.rollout_path.read_text(encoding="utf-8"))
 
     def task(self, key, role, base, inputs, outcomes=("ok",)):
         return dict(key=key, role=role, base=base, inputs=inputs, outcomes=list(outcomes))
@@ -62,9 +71,12 @@ class Case:
         if extraction is None:
             return pending
         parts = extraction["placements"]
+        rollouts = self.rollouts()
         approvals = []
         for part in parts:
             previous = digest(extraction)
+            if part in rollouts:
+                previous = digest([previous, rollouts[part]])
             for attempt in count(1):
                 proposal = chain(f"B2/propose/{part}/{attempt}", "simplification-proposer",
                                  "prepare-and-check-proposal", [previous])
@@ -222,8 +234,10 @@ class Case:
         if path.exists():
             # A result with changed evidence is stale even if its task inputs match.
             path.rename(path.with_name(f"superseded-{uuid4().hex}.json"))
-        with path.open("x", encoding="utf-8") as output:
+        temporary = folder / f"{record['id'][:12]}.tmp"
+        with temporary.open("x", encoding="utf-8") as output:
             json.dump(record, output, ensure_ascii=False, indent=2)
+        temporary.replace(path)
         return path
 
     def reopen(self, key):
@@ -245,12 +259,17 @@ class Case:
         if task is None:
             raise ValueError("Ticket is stale. Run status again.")
         profile = Path(__file__).resolve().parents[2]
-        sys.path.insert(0, str(profile.parents[1] / "tools"))
         from agent_roles import load_role
         instructions = None if task["role"] == "user" else load_role(task["role"])
-        return dict(self.describe(task), case=str(self.root), instructions=instructions,
-                    procedure=(profile / "workflows" / "base" / (task["base"] + ".md"))
-                    .read_text(encoding="utf-8"))
+        packet = dict(self.describe(task), case=str(self.root), instructions=instructions,
+                      procedure=(profile / "workflows" / "base" / (task["base"] + ".md"))
+                      .read_text(encoding="utf-8"))
+        if task["key"].startswith(("B2/propose/", "B2/check/")):
+            from b2_parallel import part_id
+            packet["rollout"] = self.rollouts().get(part_id(task))
+            extraction = next(record for _, record in self.records.values() if record["task"]["key"] == "B1")
+            packet["extraction_evidence"] = list(extraction["evidence"])
+        return packet
 
 
 def main():
@@ -268,6 +287,16 @@ def main():
     record.add_argument("--proposal-revision")
     reopen = commands.add_parser("reopen")
     reopen.add_argument("key")
+    parallel = commands.add_parser("b2-parallel")
+    parallel.add_argument("providers", type=Path)
+    parallel.add_argument("--workers", type=int, default=4)
+    parallel.add_argument("--timeout", type=float, default=300)
+    rollout = commands.add_parser("b2-rollout")
+    rollout.add_argument("instruction")
+    scope = rollout.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--all", action="store_true")
+    scope.add_argument("--part", action="append")
+    rollout.add_argument("--like")
     args = parser.parse_args()
     try:
         case = Case(args.case)
@@ -278,6 +307,16 @@ def main():
             print(json.dumps(case.dispatch(args.ticket), indent=2))
         elif args.command == "reopen":
             print(case.reopen(args.key))
+        elif args.command == "b2-rollout":
+            from b2_rollout import register_rollout
+            print(json.dumps(register_rollout(case, args.instruction, args.part, args.like),
+                             ensure_ascii=False))
+        elif args.command == "b2-parallel":
+            from b2_parallel import run_parallel
+            config = json.loads(args.providers.read_text(encoding="utf-8"))
+            failures = run_parallel(case, config, args.workers, args.timeout,
+                                    emit=lambda event: print(json.dumps(event, ensure_ascii=False), flush=True))
+            return 2 if failures else 0
         else:
             print(case.record(args.ticket, args.outcome, args.evidence, args.placement,
                               args.proposal_revision))
@@ -286,4 +325,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
