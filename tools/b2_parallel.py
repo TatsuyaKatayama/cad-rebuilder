@@ -4,6 +4,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import json
 from pathlib import Path
 import sys
+from time import sleep
 from uuid import uuid4
 
 from b3_acp import ACPClient, ACPError
@@ -33,6 +34,8 @@ def run_agent(config, packet, output, timeout):
         "using the existing B2 combined plan and revision format. "
         "For a rollout, that file must also contain rollout_findings, a mapping of "
         "request ID to matched, no_match or uncertain. Record the evidence for each finding. "
+        "When previous_proposal is supplied, retain unrelated decisions and cite only the changed "
+        "face references in changed_faces and changed candidate IDs in changed_contact_ids. "
         "A checker must use the saved proposal revision. Never approve for the user."
     )
     with ACPClient(provider["argv"], output, timeout=timeout) as client:
@@ -75,13 +78,25 @@ def read_result(packet, output, answer):
                         for request in packet.get("rollout") or ()
                     ):
                         raise ValueError("Record a finding for every assigned rollout.")
+                    previous = (packet.get("previous_proposal") or {}).get("plan")
+                    if previous is not None:
+                        for field, key, declared in (
+                            ("faces", lambda row: tuple(row["face"]), {tuple(ref) for ref in data.get("changed_faces", [])}),
+                            ("contacts", lambda row: row["candidate_id"], set(data.get("changed_contact_ids", []))),
+                        ):
+                            before = {key(row): row for row in previous[field]}
+                            after = {key(row): row for row in plan[field]}
+                            changed = {ref for ref in before.keys() | after.keys()
+                                       if before.get(ref) != after.get(ref)}
+                            if changed != declared:
+                                raise ValueError(f"Undeclared or inaccurate changes to prior {field}.")
                     break
         else:
             raise ValueError("No combined plan matching this placement and revision.")
     return answer["outcome"], evidence, revision
 
 
-def run_parallel(case, config, workers, timeout, *, emit, run=run_agent):
+def run_parallel(case, config, workers, timeout, *, emit, run=run_agent, watch=False):
     if set(config) != set(B2_ROLES) or not 1 <= workers <= 16:
         raise ValueError("Configure both B2 roles and select between 1 and 16 workers.")
     failed = set()
@@ -112,6 +127,9 @@ def run_parallel(case, config, workers, timeout, *, emit, run=run_agent):
                 future = executor.submit(run, config, packet, output, timeout)
                 running[future] = packet, output
             if not running:
+                if watch and any(task["key"].startswith("B2/approve/") for task in tasks):
+                    sleep(1)
+                    continue
                 return len(failed)
             done, _ = wait(running, return_when=FIRST_COMPLETED)
             for future in done:

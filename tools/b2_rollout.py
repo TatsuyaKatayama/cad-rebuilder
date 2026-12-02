@@ -1,6 +1,7 @@
 """Resolve B2 rollout targets and retrieve previously approved treatment."""
 
 import json
+from time import time_ns
 from pathlib import Path
 from uuid import uuid4
 
@@ -43,7 +44,17 @@ def approved_treatment(case, part):
     raise ValueError(f"Placement {part} has no current approved treatment; resolve its intent first.")
 
 
-def register_rollout(case, instruction, selectors=None, like=None):
+def proposal_snapshot(record):
+    for name in record["evidence"]:
+        if name.endswith(".json"):
+            data = json.loads(Path(name).read_text(encoding="utf-8"))
+            if (isinstance(data, dict) and isinstance(data.get("plan"), dict)
+                    and data.get("proposal_revision") == record["proposal_revision"]):
+                return data
+    return None
+
+
+def register_rollout(case, instruction, selectors=None, like=None, *, include_approved=False):
     if not instruction.strip():
         raise ValueError("Supply the user's instruction.")
     case.next()
@@ -55,19 +66,36 @@ def register_rollout(case, instruction, selectors=None, like=None):
     manifest = next((Path(name) for name in extraction["evidence"] if Path(name).name == "assembly.json"), None)
     nodes = json.loads(manifest.read_text(encoding="utf-8-sig"))["nodes"] if manifest else []
     targets = resolve_placements(nodes, checked, selectors) if selectors else checked
+    approved = {
+        record["task"]["key"].removeprefix("B2/approve/").rsplit("/", 1)[0]
+        for _, record in case.records.values()
+        if record["task"]["key"].startswith("B2/approve/") and record["outcome"] == "approved"
+    }
     reference = None
     if like:
         matches = resolve_placements(nodes, checked, [like])
         if len(matches) != 1:
             raise ValueError("Use a placement ID to identify one reference placement.")
-        if matches[0] in targets:
+        if matches[0] in targets and (include_approved or matches[0] not in approved):
             raise ValueError("The reference placement must be outside the rollout targets.")
         reference = dict(part_id=matches[0], approval=approved_treatment(case, matches[0]))
-    rollouts = case.rollouts()
-    request = dict(id=uuid4().hex, instruction=instruction, targets=targets, reference=reference)
-    for part in targets:
-        rollouts.setdefault(part, []).append(request)
-    temporary = case.rollout_path.with_name(f"rollouts-{request['id'][:12]}.tmp")
-    temporary.write_text(json.dumps(rollouts, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(case.rollout_path)
+    skipped = [] if include_approved else [part for part in targets if part in approved]
+    targets = [part for part in targets if part not in skipped]
+    if not targets:
+        return dict(targets=[], skipped_approved=skipped)
+    baselines = {}
+    for _, record in case.records.values():
+        key = record["task"]["key"]
+        if key.startswith("B2/propose/"):
+            part = key.removeprefix("B2/propose/").rsplit("/", 1)[0]
+            if part in targets and (snapshot := proposal_snapshot(record)) is not None:
+                baselines[part] = snapshot
+    request = dict(id=uuid4().hex, instruction=instruction, targets=targets, reference=reference,
+                   baselines=baselines, skipped_approved=skipped)
+    directory = case.root / "b2-directives"
+    directory.mkdir(exist_ok=True)
+    destination = directory / f"{time_ns()}-{request['id']}.json"
+    temporary = destination.with_suffix(".tmp")
+    temporary.write_text(json.dumps(request, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(destination)
     return request

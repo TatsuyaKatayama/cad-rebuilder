@@ -1,4 +1,13 @@
 # B2 · Prepare, check and approve a placement
+At B2 entry, ask the user for the assembly-wide simplification policy and
+confirm it before dispatching proposals. Record threshold and boundary
+choices (for example, faces containing an edge at most 5 mm, fillets or
+chamfers), required contacts and openings, and how exceptions take priority.
+Use b2-policy to save the confirmed instruction. Each proposer and checker
+uses the same policy evidence. Compare equivalent features on similar
+placements using approved comparisons; explain differences in contact,
+opening, geometry, or policy when the decisions differ.
+
 The proposer saves the combined contact and simplification plan, revision,
 reasons and open questions. The independent checker checks that same revision
 and records presentable or revise. Presentable can include explicitly identified
@@ -15,7 +24,11 @@ For a requested horizontal rollout,
 record the target placements and the semantic instruction in the case, then
 prepare and check those targets in the background. Remap features on each
 target geometry. When a target already has a proposal, reopen its affected
-task and recheck the new revision. Preserve any published revision during
+task and recheck the new revision. Apply only the requested delta to the
+latest saved plan and have the checker verify earlier decisions are retained.
+Skip approved placements by default. Include an approved placement only when
+the user specifically authorizes revision, including mating placements affected
+by a shared contact correction. Preserve any published revision during
 review; withdraw it and request fresh approval if its conditions change.
 Present checked revisions as they finish and the review slot becomes free.
 Keep working on pending tasks when a result cannot yet be shown. Each target

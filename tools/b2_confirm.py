@@ -124,13 +124,18 @@ def confirmation_state(session, part_id):
         approved=part_id in approved,approved_parts=approved,total_parts=len(session.parts))
 
 
-def approve_part(session,request):
+def approve_part(session,request, *, prepared=None, active_approved=None):
     part_id=request['part_id']
-    plan,revision,_=part_plan(session,part_id)
+    plan,revision,proposal = prepared or part_plan(session,part_id)
     if request.get('proposal_revision')!=revision:
         raise ValueError('提案または判断が変わりました。表示を更新して再確認してください。')
     path=confirmation_path(session)
     saved=read_confirmations(session)
+    if active_approved is not None:
+        others = {item['candidate_id']: item for pid in active_approved if pid != part_id
+                  for item in saved['parts'][pid]['plan']['contacts']}
+        if any(others.get(item['candidate_id'], item) != item for item in plan['contacts']):
+            raise ValueError('承認済みの相手部品と接合条件が異なります。影響する配置を再確認してください。')
     if path.exists():
         old=path.read_bytes()
         archive=path.with_name(path.stem+'.previous-'+sha256(old).hexdigest()[:16]+'.json')
@@ -139,7 +144,11 @@ def approve_part(session,request):
         approved_utc=datetime.now(timezone.utc).isoformat(),approval_source='human_part_confirmation')
     from b2_faces import write_json
     write_json(path,saved)
-    result=confirmation_state(session,part_id)
+    if active_approved is None:
+        result=confirmation_state(session,part_id)
+    else:
+        result=dict(plan=plan,proposal_revision=revision,proposal=proposal,approved=True,
+                    approved_parts=[*active_approved,part_id],total_parts=len(session.parts))
     # Keep the existing guarded B3 handoff format. Only after every placement's
     # combined plan is current do we materialize the approved decisions.
     if len(result['approved_parts'])==len(session.parts):
@@ -147,7 +156,8 @@ def approve_part(session,request):
         pairs={}
         all_faces={}
         all_policies={}
-        for entry in saved['parts'].values():
+        for pid in result['approved_parts']:
+            entry = saved['parts'][pid]
             for c in entry['plan']['contacts']:
                 previous=pairs.setdefault(c['candidate_id'],c)
                 if previous!=c:raise ValueError('両部品の接合条件が一致しません。再確認してください。')

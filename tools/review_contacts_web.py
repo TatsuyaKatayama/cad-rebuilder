@@ -128,6 +128,7 @@ class ReviewSession:
         self.digest, self.parts, self.nodes = load_scene(bundle)
         self.part_plan_cache = {}
         self.part_plan_cache_revision = None
+        self.case_review = None
         self.candidates, self.draft = open_review(self.digest, self.parts, candidates, review)
         self.source_digest = sha256(candidates.read_bytes()).hexdigest()
         self.token = secrets.token_urlsafe(32)
@@ -471,8 +472,16 @@ def handler_for(session, scene):
                     from b2_confirm import confirmation_state
                     part=parse_qs(urlsplit(self.path).query).get('part',[''])[0]
                     with session.lock:
-                        session.ensure_sources()
-                        self.reply(200,confirmation_state(session,part))
+                        if session.case_review is None:
+                            session.ensure_sources()
+                            result = confirmation_state(session, part)
+                        else:
+                            progress = session.case_review.progress(session)
+                            result = session.case_review.presented(session, part, progress)
+                        self.reply(200, result)
+                elif path == '/api/b2-progress':
+                    with session.lock:
+                        self.reply(200, session.case_review.progress(session) if session.case_review else None)
                 elif path == "/api/fill-preview":
                     preview = session.bundle / "fill-preview.json"
                     self.reply(200, json.loads(preview.read_text(encoding="utf-8")) if preview.exists() else {})
@@ -525,7 +534,9 @@ def handler_for(session, scene):
                     from b2_confirm import approve_part
                     with session.lock:
                         session.ensure_sources()
-                        self.reply(200,approve_part(session,data))
+                        result = (session.case_review.confirm(session, data)
+                                  if session.case_review else approve_part(session, data))
+                        self.reply(200, result)
                 elif path == "/api/simplification/start":
                     self.reply(200, session.start_simplification(data))
                 elif path == "/api/simplification/batch/preview":
@@ -560,10 +571,14 @@ def main():
     parser.add_argument("--simplification-review", type=Path,
                         help="Separate face simplification review JSON")
     parser.add_argument("--port", type=int, default=3941)
+    parser.add_argument("--case", type=Path, help="Show the checked B2 queue for this case")
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
     try:
         session = ReviewSession(args.bundle, args.candidates, args.review, args.simplification_review)
+        if args.case:
+            from b2_case_review import CaseReview
+            session.case_review = CaseReview(args.case)
         print("Preparing BREP face display mapping...", flush=True)
         scene = render_scene(session.parts, session.nodes)
         session.unrendered_faces = scene["unrendered_faces"]
