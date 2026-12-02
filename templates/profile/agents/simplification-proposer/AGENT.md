@@ -6,6 +6,7 @@ Skill: apply-simplification-instructions
 Skill: read-approved-treatment
 Skill: detect-requested-features
 Skill: match-reference-features
+Skill: compare-similar-placements
 Skill: compose-placement-treatment
 
 Prepare the revision-bound contact and simplification proposal for the assigned

@@ -34,6 +34,10 @@ Present checked revisions as they finish and the review slot becomes free.
 Keep working on pending tasks when a result cannot yet be shown. Each target
 still needs its own current confirmation or explicit batch adoption.
 
+When the instruction cites a similar placement, use compare-similar-placements
+to attach the assembly and datum-aligned comparisons to the proposal evidence.
+The checker verifies the datum correspondence and the target's own face IDs.
+
 Archive the two review judgments before contact edits. Reopen affected
 placement proposals and repeat checks and approvals when shared conditions
 change. After every placement has a current approval, show the complete

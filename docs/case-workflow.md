@@ -20,6 +20,16 @@ $case = '.\local\cases\stepassy_a'
 
 ## 実装済みの範囲
 
+### B2で類似部品を比較する
+
+B2担当とチェッカーは `tools/b2_compare_placements.py` で、参照部品と対象部品の比較PNGを作る。出力先は案件内の新しい成果物フォルダを指定する。
+
+```powershell
+& $python .\tools\b2_compare_placements.py B1_BUNDLE REF_ID TARGET_ID OUTPUT --reference-plan REF_APPROVAL_JSON --target-plan TARGET_PROPOSAL_JSON --alignment DATUMS_JSON --section-y-mm 0
+```
+
+`DATUMS_JSON` は `reference` と `target` をキーに持ち、それぞれに組立座標系での `origin_mm`、`z_direction`、`x_direction` を指定する。FH/RHのZ方向が逆の場合は、両方で同じ機能側がローカルZ正方向になるように基準を選ぶ。組立状態と基準を揃えた状態の正面・上面・等角図を同じ縮尺で出力し、指定があれば同じローカルY位置の断面も保存する。数字は各配置の元BREP面ID。チェッカーは基準と対応面を画像と測定結果で確かめる。
+
 新規案件はB2の冒頭で全体方針をユーザーに確認する。例として、5 mm以下の辺を含む面やR・C面の扱い、接合・開口の例外と優先順位を聞き、`b2-policy "確認済みの方針"` で保存する。提案・検査担当には同じ方針と、参照できる他配置の提案・承認記録を渡す。既存のスキーマ1案件は従来の承認を保つ。
 
 レビュー画面を開くときに `tools/review_contacts_web.py` に `--case CASE` を追加すると、検査済みキューと配置別・全体の承認状況を表示する。指摘を登録して表示中の案が再検査に戻ると、次の検査済み案に進む。検査済み案がなければ準備完了を待つ。水平展開は承認済み配置を既定で除外する。再確認が必要な配置だけ対象を指定して `--include-approved` を使う。
