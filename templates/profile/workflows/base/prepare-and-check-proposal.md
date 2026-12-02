@@ -1,9 +1,30 @@
 # B2 · Prepare, check and approve a placement
-At B2 entry, ask the user for the assembly-wide simplification policy and
-confirm it before dispatching proposals. Record threshold and boundary
-choices (for example, faces containing an edge at most 5 mm, fillets or
-chamfers), required contacts and openings, and how exceptions take priority.
-Use b2-policy to save the confirmed instruction. Each proposer and checker
+At B2 entry, offer the following assembly-wide default: “If you have no
+changes, I propose using these defaults.” Let the user override the policy
+before dispatching proposals.
+
+- Propose removing faces that contain an edge at most 5 mm long.
+- Also propose removing faces with area at most 30 mm² **and** hydraulic
+  diameter at most 5 mm. These are provisional thresholds. For a face, use
+  4 × face area ÷ total boundary length, including inner loops.
+- Retain the axial end faces on the Z+ and Z− sides.
+- Retain the outer-diameter side surfaces. If one contains an edge at most
+  5 mm long, simplify that surface while preserving the outer diameter.
+- Propose filling the inner-diameter cavities and confirmed bolt holes.
+- Represent each bolt by a cylindrical head and a cylindrical threaded shank.
+- Propose omitting a whole part only when it lies entirely beyond the pipe
+  TOP plane or entirely beyond the pipe Bottom plane. Confirm the pipe and
+  datum planes if unclear. Flag parts that touch or cross either plane for review.
+
+Apply either of the first two rules to nominate a face for review. The end-face
+and outer-diameter rules take priority over these generic size criteria.
+Keep required contacts and openings protected, and ask about conflicts with
+fill or whole-part omission. Record any other instructions, such as treatment
+of fillets and chamfers, and clarify conflicting priorities. For intentional
+fill, record its scope and the placements it is expected to overlap so B5.1
+can distinguish approved overlap from other interference. Use b2-policy
+to save the confirmed policy, including the defaults that still apply.
+Each proposer and checker
 uses the same policy evidence. Compare equivalent features on similar
 placements using approved comparisons; explain differences in contact,
 opening, geometry, or policy when the decisions differ.
