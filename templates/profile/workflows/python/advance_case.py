@@ -28,19 +28,34 @@ class Case:
         self.metadata = self.root / "case.json"
         data = json.loads(self.metadata.read_text(encoding="utf-8"))
         self.source = Path(data["input"])
+        self.policy_required = data.get("schema_version", 1) >= 2
         self.records = {}
+        self.fingerprints = {}
         self.rollout_path = self.root / "b2-rollouts.json"
 
     def rollouts(self):
-        if not self.rollout_path.is_file():
-            return {}
-        return json.loads(self.rollout_path.read_text(encoding="utf-8"))
+        result = (json.loads(self.rollout_path.read_text(encoding="utf-8"))
+                  if self.rollout_path.is_file() else {})
+        for path in sorted((self.root / "b2-directives").glob("*.json")):
+            request = json.loads(path.read_text(encoding="utf-8"))
+            for part in request["targets"]:
+                result.setdefault(part, []).append(request)
+        return result
 
     def task(self, key, role, base, inputs, outcomes=("ok",)):
         return dict(key=key, role=role, base=base, inputs=inputs, outcomes=list(outcomes))
 
     def task_folder(self, ticket):
         return self.state / ticket[:32]
+
+    def fingerprint(self, path):
+        stat = path.stat()
+        stamp = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino)
+        previous = self.fingerprints.get(path)
+        if previous is None or previous[0] != stamp:
+            previous = (stamp, file_digest(path))
+            self.fingerprints[path] = previous
+        return previous[1]
 
     def saved(self, task):
         folder = self.task_folder(digest(task))
@@ -49,14 +64,14 @@ class Case:
             if record["task"] != task:
                 continue
             try:
-                if all(file_digest(Path(p)) == checksum for p, checksum in record["evidence"].items()):
+                if all(self.fingerprint(Path(p)) == checksum for p, checksum in record["evidence"].items()):
                     self.records[digest(record)] = (path, record)
                     return record
             except FileNotFoundError:
                 continue
         return None
 
-    def next(self):
+    def next(self, *, b2_only=False):
         self.records.clear()
         def chain(key, role, base, inputs, outcomes=("ok",)):
             task = self.task(key, role, base, inputs, outcomes)
@@ -66,15 +81,23 @@ class Case:
             return record
 
         pending = []
-        seed = [file_digest(self.metadata), file_digest(self.source)]
+        seed = [self.fingerprint(self.metadata), self.fingerprint(self.source)]
         extraction = chain("B1", "assembly-extractor", "extract-and-verify", seed)
         if extraction is None:
             return pending
         parts = extraction["placements"]
         rollouts = self.rollouts()
+        policy = None
+        if self.policy_required:
+            policy = chain("B2/policy", "user", "prepare-and-check-proposal", [digest(extraction)],
+                           ("approved",))
+            if policy is None:
+                return pending
         approvals = []
         for part in parts:
             previous = digest(extraction)
+            if policy is not None:
+                previous = digest([previous, digest(policy)])
             if part in rollouts:
                 previous = digest([previous, rollouts[part]])
             for attempt in count(1):
@@ -102,7 +125,7 @@ class Case:
         if pending:
             return pending
         final = chain("B2/final", "user", "prepare-and-check-proposal", approvals, ("approved",))
-        if final is None:
+        if final is None or b2_only:
             return pending
 
         checked = []
@@ -269,6 +292,27 @@ class Case:
             packet["rollout"] = self.rollouts().get(part_id(task))
             extraction = next(record for _, record in self.records.values() if record["task"]["key"] == "B1")
             packet["extraction_evidence"] = list(extraction["evidence"])
+            policy = next((record for _, record in self.records.values()
+                           if record["task"]["key"] == "B2/policy"), None)
+            packet["policy_evidence"] = list(policy["evidence"]) if policy else []
+            directives = packet["rollout"] or []
+            if directives:
+                baseline = next((request["baselines"][part_id(task)] for request in reversed(directives)
+                                 if part_id(task) in request.get("baselines", {})), None)
+                packet["previous_proposal"] = baseline
+            if task["key"].startswith("B2/propose/"):
+                from b2_rollout import proposal_snapshot
+                prior = next((record for _, record in reversed(self.records.values())
+                              if record["task"]["key"].rsplit("/", 1)[0]
+                              == f"B2/propose/{part_id(task)}"), None)
+                if prior is not None:
+                    packet["previous_proposal"] = proposal_snapshot(prior)
+            packet["comparison_records"] = [
+                str(path) for path, record in self.records.values()
+                if record["task"]["key"].startswith(("B2/propose/", "B2/approve/"))
+                and record["task"]["key"].rsplit("/", 1)[0].split("/", 2)[2] != part_id(task)
+                and record["outcome"] in ("ok", "approved")
+            ]
         return packet
 
 
@@ -291,12 +335,17 @@ def main():
     parallel.add_argument("providers", type=Path)
     parallel.add_argument("--workers", type=int, default=4)
     parallel.add_argument("--timeout", type=float, default=300)
+    parallel.add_argument("--watch", action="store_true",
+                          help="Keep preparing revisions while placement reviews are pending")
     rollout = commands.add_parser("b2-rollout")
     rollout.add_argument("instruction")
     scope = rollout.add_mutually_exclusive_group(required=True)
     scope.add_argument("--all", action="store_true")
     scope.add_argument("--part", action="append")
     rollout.add_argument("--like")
+    rollout.add_argument("--include-approved", action="store_true")
+    policy = commands.add_parser("b2-policy")
+    policy.add_argument("instruction")
     args = parser.parse_args()
     try:
         case = Case(args.case)
@@ -309,12 +358,22 @@ def main():
             print(case.reopen(args.key))
         elif args.command == "b2-rollout":
             from b2_rollout import register_rollout
-            print(json.dumps(register_rollout(case, args.instruction, args.part, args.like),
+            print(json.dumps(register_rollout(case, args.instruction, args.part, args.like,
+                                              include_approved=args.include_approved),
                              ensure_ascii=False))
+        elif args.command == "b2-policy":
+            task = next((item for item in case.next() if item["key"] == "B2/policy"), None)
+            if task is None or not args.instruction.strip():
+                raise ValueError("A pending B2 policy and the user's confirmed instruction are required.")
+            evidence = case.root / "review" / f"b2-policy-{uuid4().hex[:12]}.json"
+            evidence.parent.mkdir(exist_ok=True)
+            evidence.write_text(json.dumps({"instruction": args.instruction}, ensure_ascii=False),
+                                encoding="utf-8")
+            print(case.record(digest(task), "approved", [evidence], []))
         elif args.command == "b2-parallel":
             from b2_parallel import run_parallel
             config = json.loads(args.providers.read_text(encoding="utf-8"))
-            failures = run_parallel(case, config, args.workers, args.timeout,
+            failures = run_parallel(case, config, args.workers, args.timeout, watch=args.watch,
                                     emit=lambda event: print(json.dumps(event, ensure_ascii=False), flush=True))
             return 2 if failures else 0
         else:

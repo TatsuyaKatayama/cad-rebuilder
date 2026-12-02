@@ -38,7 +38,7 @@ def start(input_path, analysis, precision, workflow):
     case.mkdir()
     for name in ("review", "artifacts"):
         (case / name).mkdir()
-    metadata = {"schema_version": 1, "input": str(source), "analysis": analysis,
+    metadata = {"schema_version": 2, "input": str(source), "analysis": analysis,
                 "precision": precision, "workflow": selected.relative_to(workflows).as_posix()}
     (case / "case.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (case / "improvements.md").write_text("# Improvements\n", encoding="utf-8")

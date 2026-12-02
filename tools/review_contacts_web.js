@@ -11,6 +11,7 @@ let inspectFaces=false, inspectedRef=null;
 let contactEditing=false;
 let partConfirmation=null;
 let preparingPart=null;
+let caseProgress=null, refreshingProgress=false, waitingForReady=false;
 let fillPreview={};
 let filterPart=new URLSearchParams(location.search).get('part')||'';
 let activeSetId=null, facePicking=false, gesture=null, press=null;
@@ -55,7 +56,7 @@ function controls(){
   $('batch-apply').disabled=loading||dirty||!batchPreview||!batchPreview.plan.changed_faces;
   $('edit-contacts').disabled=loading||!ready;
   $('pick').hidden=true;$('isolate').hidden=true;
-  $('approve-part').disabled=loading||!ready||!partConfirmation||partConfirmation.approved;
+  $('approve-part').disabled=loading||!ready||!partConfirmation||partConfirmation.approved||partConfirmation.ready===false;
 }
 function stageStatus(){
   const text=!state.contacts_complete?'接合面レビューを全件保存すると簡略化レビューへ進めます。':state.simplification_status==='stale'?'接合面が変更されました。簡略化の削除提案を作り直してください。':state.simplification_status==='confirmed'?'接合面・簡略化レビューとも完了しています。':state.simplification?'接合面を保護して、削除提案をレビューしてください。':'接合面レビュー完了。次に簡略化の削除提案を作成してください。';
@@ -100,7 +101,7 @@ function draw(){
     }
     if(previewFaces.has(key))color={keep:'#4a85c4',simplify:'#8961c6',omit:'#d54848'}[previewFaces.get(key)];
     if(proposalPreview&&partConfirmation?.plan.contacts.some(c=>c.decision==='accepted'&&refKey(c.adjust_face)!==key&&c.faces.some(r=>refKey(r)===key)))color='#16857b';
-    if(proposalPreview&&fillPreview[ref[0]]?.includes(ref[1]))color='#e55735';
+    if(proposalPreview&&!caseProgress&&fillPreview[ref[0]]?.includes(ref[1]))color='#e55735';
     if(highlighted.has(key)&&!protectedFaces.has(key))color='#ff8c00';
     if(leaves[path].color!==color){leaves[path].color=color;changed=true;}
   }
@@ -191,6 +192,12 @@ async function loadPartConfirmation(){
   if(!filterPart)return;
   try{loading=true;partConfirmation=null;controls();
     partConfirmation=await api('/api/part-confirmation?part='+encodeURIComponent(filterPart));
+    if(!partConfirmation.plan){
+      proposal=null;proposalPreview=false;
+      $('part-status').textContent='検査済みの提案を準備中です。';
+      draw();
+      return;
+    }
     proposal=partConfirmation.proposal;
     const decisions=new Map(partConfirmation.plan.faces.map(r=>[refKey(r.face),r.decision]));
     for(const face of proposal.faces)face.suggestion=decisions.get(refKey(face.face));
@@ -201,8 +208,47 @@ async function loadPartConfirmation(){
     const dropped=cs.filter(c=>c.decision==='rejected'&&c.faces.some(([pid,id])=>fillPreview[pid]?.includes(id))).length;
     if(dropped)$('part-status').textContent+=`\n充填に伴い接合条件を ${dropped} 件解除`;
     draw();fitVisible();
-    prepareNextPart(partConfirmation);
+    if(!caseProgress)prepareNextPart(partConfirmation);
   }catch(e){$('part-status').textContent=e.message;}finally{loading=false;controls();}
+}
+async function selectCasePart(part){
+  if(!part)return;
+  waitingForReady=false;
+  $('part-filter').value=part;
+  await $('part-filter').onchange();
+}
+async function refreshCaseProgress(){
+  if(refreshingProgress)return;
+  refreshingProgress=true;
+  try{
+    const progress=await api('/api/b2-progress');
+    if(!progress)return;
+    const previous=caseProgress?.parts.find(item=>item.part_id===filterPart);
+    caseProgress=progress;
+    $('b2-progress').hidden=false;
+    const approved=progress.parts.filter(item=>item.status==='approved').length;
+    const whole=progress.policy_pending?'全体方針待ち':progress.final_approved?'全体確認済み':
+      progress.final_pending?'全体確認待ち':'個別確認中';
+    $('b2-progress-summary').textContent=`承認済み ${approved} / ${progress.parts.length} · ${whole}`;
+    const labels={preparing:'準備中',checking:'独立検査待ち',ready:'承認待ち',approved:'承認済み',revising:'修正中'};
+    $('b2-progress-list').replaceChildren(...progress.parts.map(item=>{
+      const button=document.createElement('button');
+      button.type='button';
+      button.textContent=`${names[item.part_id]} · ${item.part_id} · ${item.reapproval?'再承認待ち':labels[item.status]}`;
+      button.onclick=()=>{if(!loading)selectCasePart(item.part_id);};
+      return button;
+    }));
+    if(loading||dirty)return;
+    const current=progress.parts.find(item=>item.part_id===filterPart);
+    if(previous?.status==='ready'&&current?.status!=='ready'&&current?.status!=='approved'){
+      if(progress.queue.length)await selectCasePart(progress.queue[0]);
+      else{await loadPartConfirmation();waitingForReady=true;}
+    }else if(current?.status==='ready'&&(!partConfirmation?.ready||previous?.ticket!==current.ticket)){
+      await loadPartConfirmation();
+    }else if((waitingForReady||partConfirmation&&!partConfirmation.plan)&&progress.queue.length){
+      await selectCasePart(progress.queue[0]);
+    }
+  }catch(e){$('part-status').textContent=e.message;}finally{refreshingProgress=false;}
 }
 function nextUnapproved(confirmation){
   const ids=Object.keys(scene.part_bounds),index=ids.indexOf(confirmation.plan.part_id);
@@ -222,9 +268,11 @@ $('approve-part').onclick=async()=>{
   if(!partConfirmation)return;
   try{loading=true;controls();
     const receipt=await api('/api/part-confirmation/approve',{part_id:filterPart,proposal_revision:partConfirmation.proposal_revision});
-    const next=nextUnapproved(receipt);
+    if(caseProgress)await refreshCaseProgress();
+    const next=caseProgress?.queue[0]||(!caseProgress&&nextUnapproved(receipt));
     if(next){filterPart=next;$('part-filter').value=next;await $('part-filter').onchange();}
-    else{await loadPartConfirmation();$('part-status').textContent=`全${receipt.total_parts}部品の確認が完了しました。B3は開始していません。`;}
+    else{await loadPartConfirmation();waitingForReady=!!caseProgress;$('part-status').textContent=receipt.approved_parts.length===receipt.total_parts?
+      `全${receipt.total_parts}部品の確認が完了しました。B3は開始していません。`:'次の検査済み提案を準備中です。';}
   }catch(e){$('part-status').textContent=e.message;}finally{loading=false;controls();}
 };
 $('inspect-face').onclick=()=>{
@@ -433,6 +481,8 @@ try{
   if(state.draft.reviews.length){loadRow();fitVisible();}else{message('接合候補はありません。');$('save').disabled=true;}
   // The normal screen is a read-only, part-scoped CAD view. Decisions happen in chat.
   $('isolate').value='all';draw();fitVisible();
-  if(filterPart)await $('part-filter').onchange();
+  await refreshCaseProgress();
+  if(filterPart&&!partConfirmation)await $('part-filter').onchange();
+  if(caseProgress)setInterval(refreshCaseProgress,1500);
   window.addEventListener('resize',()=>page.resize());
 }catch(e){message(e.message,true);console.error(e);}
